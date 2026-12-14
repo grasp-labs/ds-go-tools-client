@@ -99,11 +99,66 @@ type ListResponse struct {
 // TimeoutMS is a *server-side* budget hint. The client's context.Context
 // deadline governs the wall-clock cap on the client side; they are
 // independent. Set both. A zero TimeoutMS lets the server pick a default.
+//
+// SessionID is the conversation the call is made in, sent as X-Session-Id. A
+// consent given for one conversation counts for the calls that name it.
+//
+// ApprovalRef is the id of the approval this call runs under, sent as
+// X-Approval-Ref: set it when retrying a call that was answered with
+// ErrorClassApprovalRequired, once that approval is approved. It works once,
+// for the caller, tool and Input the approval was asked for.
 type InvokeRequest struct {
-	ToolUseID string         `json:"tool_use_id"`
-	Input     map[string]any `json:"input"`
-	TimeoutMS int            `json:"timeout_ms"`
+	ToolUseID   string         `json:"tool_use_id"`
+	Input       map[string]any `json:"input"`
+	TimeoutMS   int            `json:"timeout_ms"`
+	SessionID   string         `json:"-"`
+	ApprovalRef string         `json:"-"`
 }
+
+// The headers InvokeRequest.SessionID and ApprovalRef travel in.
+const (
+	HeaderSessionID   = "X-Session-Id"
+	HeaderApprovalRef = "X-Approval-Ref"
+)
+
+// AdmitRequest names calls that are about to be made one after another, so
+// that a person is asked once for all of them that need an approval.
+//
+// SessionID is the conversation, as InvokeRequest.SessionID.
+type AdmitRequest struct {
+	Calls     []AdmitCall `json:"calls"`
+	SessionID string      `json:"-"`
+}
+
+// AdmitCall is one call: the tool and the Input it will be invoked with.
+type AdmitCall struct {
+	ToolID string         `json:"tool_id"`
+	Input  map[string]any `json:"input"`
+}
+
+// MaxAdmitCalls is the most calls one AdmitRequest may name.
+const MaxAdmitCalls = 50
+
+// AdmitResponse answers an AdmitRequest. Outcomes[i] is the answer for
+// Calls[i]. Nothing ran.
+//
+// Approval is the one approval every OutcomeAsked call waits for. Once it is
+// approved, invoke each of those calls with InvokeRequest.ApprovalRef set to
+// its id, and every other call without. It is nil when no call waits, and when
+// any call is OutcomeDenied: nothing was asked then.
+type AdmitResponse struct {
+	Outcomes []Outcome `json:"outcomes"`
+	Approval *Approval `json:"approval,omitempty"`
+}
+
+// Outcome is what the rules say of a call.
+type Outcome string
+
+const (
+	OutcomeAllowed Outcome = "allowed" // runs when invoked
+	OutcomeAsked   Outcome = "asked"   // runs once a person has approved it
+	OutcomeDenied  Outcome = "denied"  // never runs
+)
 
 // InvokeResult is the terminal payload of a tool execution.
 //

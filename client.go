@@ -143,8 +143,31 @@ func (c *Client) Invoke(ctx context.Context, bearer, toolID string, body InvokeR
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	body.setHeaders(req.Header)
 
 	var out InvokeResult
+	if err := c.doJSON(req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// Admit asks whether the calls in body may be made, and has one approval
+// recorded for all of them that wait for a person. It runs nothing.
+func (c *Client) Admit(ctx context.Context, bearer string, body AdmitRequest) (*AdmitResponse, error) {
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("marshal admit request: %w", err)
+	}
+	req, err := c.newRequest(ctx, http.MethodPost, c.baseURL+"/admit", bearer, bytes.NewReader(buf))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	InvokeRequest{SessionID: body.SessionID}.setHeaders(req.Header)
+
+	var out AdmitResponse
 	if err := c.doJSON(req, &out); err != nil {
 		return nil, err
 	}
@@ -164,6 +187,16 @@ func (c *Client) newRequest(ctx context.Context, method, u, bearer string, body 
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	return req, nil
+}
+
+// setHeaders writes the parts of an invoke that travel as headers.
+func (r InvokeRequest) setHeaders(h http.Header) {
+	if r.SessionID != "" {
+		h.Set(HeaderSessionID, r.SessionID)
+	}
+	if r.ApprovalRef != "" {
+		h.Set(HeaderApprovalRef, r.ApprovalRef)
+	}
 }
 
 // doJSON performs a JSON request and decodes the 2xx body into out.

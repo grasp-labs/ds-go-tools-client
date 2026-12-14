@@ -63,6 +63,7 @@ func (c *Client) InvokeStream(ctx context.Context, bearer, toolID string, body I
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Cache-Control", "no-cache")
+	body.setHeaders(req.Header)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

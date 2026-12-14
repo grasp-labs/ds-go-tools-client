@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -186,6 +187,86 @@ func TestInvoke_ValidationFromServer(t *testing.T) {
 	})
 	if !errors.Is(err, ErrValidation) {
 		t.Fatalf("want validation, got %v", err)
+	}
+}
+
+// An ask is answered with the approval to wait for, and the retry names it.
+func TestInvoke_ApprovalRequiredThenRetriedUnderTheApproval(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get(HeaderSessionID); got != "sess-1" {
+			t.Errorf("%s = %q, want sess-1", HeaderSessionID, got)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body) != 3 {
+			t.Errorf("body = %v, want tool_use_id, input and timeout_ms only", body)
+		}
+		if r.Header.Get(HeaderApprovalRef) == "ap-1" {
+			_ = json.NewEncoder(w).Encode(InvokeResult{ToolUseID: "tu-1", Output: "sent"})
+			return
+		}
+		w.WriteHeader(HTTPStatusFor(ErrorClassApprovalRequired))
+		_, _ = w.Write([]byte(`{"class":"approval_required","message":"waits for approval","approval":{"id":"ap-1","consentable":true}}`))
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL)
+	req := InvokeRequest{ToolUseID: "tu-1", SessionID: "sess-1"}
+	_, err := c.Invoke(context.Background(), "tok", "send", req)
+	var te *Error
+	if !errors.As(err, &te) || !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("want approval_required, got %v", err)
+	}
+	if te.Approval == nil || te.Approval.ID != "ap-1" || !te.Approval.Consentable {
+		t.Fatalf("approval = %+v, want ap-1, consentable", te.Approval)
+	}
+
+	req.ApprovalRef = te.Approval.ID
+	got, err := c.Invoke(context.Background(), "tok", "send", req)
+	if err != nil || got.Output != "sent" {
+		t.Fatalf("retry = %+v, %v", got, err)
+	}
+	if _, err := c.InvokeStream(context.Background(), "tok", "send", req, StreamHandler{}); errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("the stream did not carry the approval: %v", err)
+	}
+}
+
+// Several calls are asked about in one request, and answered one by one.
+func TestAdmit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/admit" || r.Header.Get("Authorization") != "Bearer tok" {
+			t.Errorf("request = %s %s as %q", r.Method, r.URL.Path, r.Header.Get("Authorization"))
+		}
+		if got := r.Header.Get(HeaderSessionID); got != "sess-1" {
+			t.Errorf("%s = %q, want sess-1", HeaderSessionID, got)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if want := `{"calls":[{"tool_id":"cat","input":{"path":"/files/a.md"}},{"tool_id":"send","input":null}]}`; string(raw) != want {
+			t.Errorf("body = %s, want %s", raw, want)
+		}
+		_, _ = w.Write([]byte(`{"outcomes":["allowed","asked"],"approval":{"id":"ap-1","consentable":true}}`))
+	}))
+	defer srv.Close()
+
+	got, err := New(srv.URL).Admit(context.Background(), "tok", AdmitRequest{
+		Calls:     []AdmitCall{{ToolID: "cat", Input: map[string]any{"path": "/files/a.md"}}, {ToolID: "send"}},
+		SessionID: "sess-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := AdmitResponse{Outcomes: []Outcome{OutcomeAllowed, OutcomeAsked}, Approval: &Approval{ID: "ap-1", Consentable: true}}
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("Admit = %+v, want %+v", *got, want)
+	}
+}
+
+// A consumer that cannot read the body of an ask must read a refusal.
+func TestApprovalRequired_FallsBackToARefusal(t *testing.T) {
+	if got := ErrorClassFromHTTPStatus(HTTPStatusFor(ErrorClassApprovalRequired)); got != ErrorClassUnauthorised {
+		t.Errorf("fallback = %q, want %q", got, ErrorClassUnauthorised)
 	}
 }
 

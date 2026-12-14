@@ -101,7 +101,18 @@ Every error returned from the client is either a `*toolsclient.Error`
 (server-side failure, parsed from JSON body or SSE `error` frame) or a
 transport-level error wrapped into `*toolsclient.Error` with class
 `upstream_unavailable` / `timeout` / `cancelled` (see
-`mapTransportError`). You can branch on the class via sentinel matching:
+`mapTransportError`). A call that a rule says a person must approve first returns
+`approval_required` with `Error.Approval` (`ID`, `Consentable`). Nothing ran.
+Once the approval is approved, retry the same call with
+`InvokeRequest.ApprovalRef` set to its id. `InvokeRequest.SessionID` names the
+conversation, so a consent given for it counts.
+
+`Client.Admit` asks about several calls before any is made, so a person is
+asked once for all of them. `AdmitResponse.Outcomes` answers each call
+(`allowed`, `asked`, `denied`) and `Approval` is the one approval the asked
+calls wait for. Invoke those with `ApprovalRef` set, and the others without.
+
+You can branch on the class via sentinel matching:
 
 ```go
 switch {

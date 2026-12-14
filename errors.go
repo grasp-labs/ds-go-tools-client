@@ -18,6 +18,10 @@ import "net/http"
 //   - conflict:        request conflicts with current state (409) — e.g. a
 //     backing unique-constraint violation. Client-visible but not a plain
 //     input-shape error, so distinct from validation.
+//   - approval_required: a rule says a person must approve this call first
+//     (403). Nothing ran. Error.Approval names the approval that was asked
+//     for; once it is approved, the same caller retries the same call with
+//     InvokeRequest.ApprovalRef set to its id.
 type ErrorClass string
 
 const (
@@ -30,6 +34,7 @@ const (
 	ErrorClassCancelled           ErrorClass = "cancelled"
 	ErrorClassInternal            ErrorClass = "internal"
 	ErrorClassUpstreamUnavailable ErrorClass = "upstream_unavailable"
+	ErrorClassApprovalRequired    ErrorClass = "approval_required"
 )
 
 // Error is the canonical failure payload, both on the wire (JSON body
@@ -39,10 +44,23 @@ const (
 // HTTPStatus is populated by the HTTP client when the error is parsed
 // from an HTTP response; it is zero when the error originates from an
 // SSE `error` frame or from server-side code. It is not serialised.
+//
+// Approval is set with ErrorClassApprovalRequired and on no other class.
 type Error struct {
 	Class      ErrorClass `json:"class"`
 	Message    string     `json:"message"`
+	Approval   *Approval  `json:"approval,omitempty"`
 	HTTPStatus int        `json:"-"`
+}
+
+// Approval is the approval a call waits for.
+//
+// Consentable says the rule behind the ask lets the person's consent skip the
+// question next time, so "for this conversation" and "always" may be offered
+// beside "once". When false the rule asks every time.
+type Approval struct {
+	ID          string `json:"id"`
+	Consentable bool   `json:"consentable"`
 }
 
 // Error implements the error interface.
@@ -84,6 +102,7 @@ var (
 	ErrCancelled           = &Error{Class: ErrorClassCancelled}
 	ErrInternal            = &Error{Class: ErrorClassInternal}
 	ErrUpstreamUnavailable = &Error{Class: ErrorClassUpstreamUnavailable}
+	ErrApprovalRequired    = &Error{Class: ErrorClassApprovalRequired}
 )
 
 // HTTPStatusFor maps an ErrorClass to the canonical HTTP status code.
@@ -99,7 +118,10 @@ func HTTPStatusFor(class ErrorClass) int {
 		return http.StatusUnprocessableEntity
 	case ErrorClassUnauthenticated:
 		return http.StatusUnauthorized
-	case ErrorClassUnauthorised:
+	case ErrorClassUnauthorised, ErrorClassApprovalRequired:
+		// An approval that is still to come is a refusal for now. A consumer
+		// that cannot read the body then falls back to unauthorised, and
+		// does not run the call.
 		return http.StatusForbidden
 	case ErrorClassNotFound:
 		return http.StatusNotFound
