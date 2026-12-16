@@ -33,9 +33,9 @@ func TestInvokeStream_HappyPath(t *testing.T) {
 	defer srv.Close()
 
 	var (
-		mu      sync.Mutex
-		chunks  []string
-		starts  []StartEvent
+		mu     sync.Mutex
+		chunks []string
+		starts []StartEvent
 	)
 	c := New(srv.URL)
 	res, err := c.InvokeStream(context.Background(), "tok", "echo", InvokeRequest{
