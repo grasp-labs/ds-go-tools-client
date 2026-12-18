@@ -246,7 +246,7 @@ func TestAdmit(t *testing.T) {
 		if want := `{"calls":[{"tool_id":"cat","input":{"path":"/files/a.md"}},{"tool_id":"send","input":null}]}`; string(raw) != want {
 			t.Errorf("body = %s, want %s", raw, want)
 		}
-		_, _ = w.Write([]byte(`{"outcomes":["allowed","asked"],"approval":{"id":"ap-1","consentable":true}}`))
+		_, _ = w.Write([]byte(`{"outcomes":["allowed","asked"],"approvals":[null,{"id":"ap-1","consentable":true}]}`))
 	}))
 	defer srv.Close()
 
@@ -257,7 +257,7 @@ func TestAdmit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := AdmitResponse{Outcomes: []Outcome{OutcomeAllowed, OutcomeAsked}, Approval: &Approval{ID: "ap-1", Consentable: true}}
+	want := AdmitResponse{Outcomes: []Outcome{OutcomeAllowed, OutcomeAsked}, Approvals: []*Approval{nil, {ID: "ap-1", Consentable: true}}}
 	if !reflect.DeepEqual(*got, want) {
 		t.Errorf("Admit = %+v, want %+v", *got, want)
 	}

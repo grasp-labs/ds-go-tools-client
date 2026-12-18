@@ -152,8 +152,8 @@ func (c *Client) Invoke(ctx context.Context, bearer, toolID string, body InvokeR
 	return &out, nil
 }
 
-// Admit asks whether the calls in body may be made, and has one approval
-// recorded for all of them that wait for a person. It runs nothing.
+// Admit asks whether the calls in body may be made, and has an approval
+// recorded for those that wait for a person. It runs nothing.
 func (c *Client) Admit(ctx context.Context, bearer string, body AdmitRequest) (*AdmitResponse, error) {
 	buf, err := json.Marshal(body)
 	if err != nil {

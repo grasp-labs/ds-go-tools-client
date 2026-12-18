@@ -108,9 +108,10 @@ Once the approval is approved, retry the same call with
 conversation, so a consent given for it counts.
 
 `Client.Admit` asks about several calls before any is made, so a person is
-asked once for all of them. `AdmitResponse.Outcomes` answers each call
-(`allowed`, `asked`, `denied`) and `Approval` is the one approval the asked
-calls wait for. Invoke those with `ApprovalRef` set, and the others without.
+asked once for those that address the same thing. `AdmitResponse.Outcomes`
+answers each call (`allowed`, `asked`, `denied`) and `Approvals` names, per
+call, the approval an asked one waits for. Invoke those with `ApprovalRef` set,
+and the others without.
 
 You can branch on the class via sentinel matching:
 

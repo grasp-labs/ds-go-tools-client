@@ -122,7 +122,8 @@ const (
 )
 
 // AdmitRequest names calls that are about to be made one after another, so
-// that a person is asked once for all of them that need an approval.
+// that a person is asked once for those that need an approval and address the
+// same thing.
 //
 // SessionID is the conversation, as InvokeRequest.SessionID.
 type AdmitRequest struct {
@@ -142,13 +143,16 @@ const MaxAdmitCalls = 50
 // AdmitResponse answers an AdmitRequest. Outcomes[i] is the answer for
 // Calls[i]. Nothing ran.
 //
-// Approval is the one approval every OutcomeAsked call waits for. Once it is
-// approved, invoke each of those calls with InvokeRequest.ApprovalRef set to
-// its id, and every other call without. It is nil when no call waits, and when
-// any call is OutcomeDenied: nothing was asked then.
+// Approvals[i] is the approval an OutcomeAsked Calls[i] waits for, and nil for
+// any other call. Calls that address the same thing wait for the same one;
+// calls that address different things never do, since different people may
+// answer for them. Once a call's approval is approved, invoke it with
+// InvokeRequest.ApprovalRef set to its id, and every other call without.
+// Approvals is nil when no call waits, and when any call is OutcomeDenied:
+// nothing was asked then.
 type AdmitResponse struct {
-	Outcomes []Outcome `json:"outcomes"`
-	Approval *Approval `json:"approval,omitempty"`
+	Outcomes  []Outcome   `json:"outcomes"`
+	Approvals []*Approval `json:"approvals,omitempty"`
 }
 
 // Outcome is what the rules say of a call.
