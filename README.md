@@ -95,6 +95,30 @@ callbacks — they're returned from `InvokeStream`. This keeps the
 "did the call succeed?" question on the return path, where Go callers
 expect it.
 
+### Writing an attachment
+
+When the model calls `write /files` with `body.attachment`, look up that
+reference in the host's attachments and call `WriteAttachment` instead of
+`Invoke`. Pass the original write arguments and an immutable `io.ReaderAt`
+(for example an open file) and its size. DS Tools and DS File use the caller's
+tokens for their respective APIs.
+
+```go
+state := &toolsclient.AttachmentWrite{Request: req, Size: size}
+result, err := c.WriteAttachment(ctx, state, toolsclient.AttachmentSource{
+    Reader: file, FileAPI: fileAPI, ToolsToken: toolsToken, FileToken: fileToken,
+})
+```
+
+Keep `state` and the same source across retries; set `state.Request.ApprovalRef`
+if a person approves the call. Only a DS File record with the verified size
+and SHA-256 goes to the model. Multipart verification may outlive the request;
+retrying with the same state checks that upload instead of starting another.
+If a lost preparation reply consumed a one-time approval, request approval
+again with the same operation ID so DS File can recover the same destination.
+The host can show progress via `OnProgress`; it should not pass credentials or
+transport state to the model. Set a context deadline appropriate for the file.
+
 ### Error handling
 
 Every error returned from the client is either a `*toolsclient.Error`
