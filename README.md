@@ -34,6 +34,13 @@ Adding new optional JSON fields to existing types is *not* a breaking
 change. The client deliberately tolerates unknown fields when decoding
 server responses.
 
+**Result contract for goals.** Versioned here first, as optional fields:
+`retry`, `retry_window_s`, `output_schema` and `verify` on `ToolEntry`, `operation_key` on
+`InvokeRequest`, `result` and `effects[]` on `InvokeResult`, and `effects[]`
+on `Error`. A tool carries a field once `ds-tools` passes its tests for it.
+**Target:** `handle` and progress events for long operations. See
+`ds-tools/docs/autonomous-execution.md`.
+
 ## For ds-mcp (the consumer)
 
 ```go

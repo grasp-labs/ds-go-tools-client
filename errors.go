@@ -46,10 +46,16 @@ const (
 // SSE `error` frame or from server-side code. It is not serialised.
 //
 // Approval is set with ErrorClassApprovalRequired and on no other class.
+//
+// Effects holds a Receipt for each effect the failed call attempted: what
+// applied before the failure, what was refused and what is unknown. Class
+// says why the call failed, never whether it is safe to repeat: that is
+// ToolEntry.Retry, settled against these receipts.
 type Error struct {
 	Class      ErrorClass `json:"class"`
 	Message    string     `json:"message"`
 	Approval   *Approval  `json:"approval,omitempty"`
+	Effects    []Receipt  `json:"effects,omitempty"`
 	HTTPStatus int        `json:"-"`
 }
 

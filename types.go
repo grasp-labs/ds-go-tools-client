@@ -10,7 +10,10 @@
 // this package is the executable form of that contract.
 package toolsclient
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Effect classifies what a tool does to the resource it addresses. It is
 // the catalogue's authoritative answer to "does calling this change
@@ -41,6 +44,35 @@ const (
 	EffectWrite Effect = "write"
 )
 
+// Retry is what the catalogue promises about repeating a call whose outcome
+// the caller does not know: a timeout, a lost reply, a restart.
+//
+//   - RetrySafe: the call changes nothing, so it may be repeated freely.
+//   - RetryDeduplicated: repeated under the same operation key with the same
+//     Input by the same caller, the owning service acts once in its tenant
+//     and returns the original outcome, for ToolEntry.RetryWindowS after the
+//     first call. Changed Input or another caller under that key is refused.
+//     Past the window, reconcile.
+//   - RetryReconcile: read the effect back before any retry.
+//   - RetryNever: neither holds. Not for unattended use.
+//
+// Consumers MUST treat an unset Retry as RetryNever.
+type Retry string
+
+const (
+	RetrySafe         Retry = "safe"
+	RetryDeduplicated Retry = "deduplicated"
+	RetryReconcile    Retry = "reconcile"
+	RetryNever        Retry = "never"
+)
+
+// Verify says how an effect of a tool is read back: invoke ToolID with
+// Receipt.ReadBack as the Input property Ref.
+type Verify struct {
+	ToolID string `json:"tool_id"`
+	Ref    string `json:"ref"`
+}
+
 // ToolEntry is the catalogue record for a single tool. It is what
 // ds-mcp's sync job pulls down and caches.
 //
@@ -62,12 +94,19 @@ const (
 // and generate_image requires "prompt" with "path" naming only a
 // destination container. A consumer that hardcodes "path" mis-reads all
 // three, which is why the catalogue states it per tool.
+//
+// OutputSchema is the versioned JSON Schema InvokeResult.Result validates
+// against. A tool without one returns no Result.
 type ToolEntry struct {
 	ToolID              string            `json:"tool_id"`
 	Name                string            `json:"name"`
 	Descriptions        map[string]string `json:"descriptions"`
 	InputSchema         map[string]any    `json:"input_schema"`
+	OutputSchema        map[string]any    `json:"output_schema,omitempty"`
 	Effect              Effect            `json:"effect"`
+	Retry               Retry             `json:"retry,omitempty"`
+	RetryWindowS        int64             `json:"retry_window_s,omitempty"`
+	Verify              *Verify           `json:"verify,omitempty"`
 	ResourceKey         string            `json:"resource_key,omitempty"`
 	Tags                []string          `json:"tags"`
 	Cost                int               `json:"cost"`
@@ -91,8 +130,12 @@ type ListResponse struct {
 // InvokeRequest is the body of POST /tools/{tool_id}/invoke.
 //
 // ToolUseID is supplied by the caller (ds-mcp uses the model's
-// tool_use_id). It is the idempotency key: invoking with the same
-// ToolUseID twice must produce the same observable effect.
+// tool_use_id) and names the call.
+//
+// OperationKey is one identity per intended effect. The caller persists it
+// before dispatch and repeats it on every retry of that effect, across
+// restarts; a new occurrence takes a new key. What repeating it guarantees is
+// the tool's ToolEntry.Retry. When empty, ToolUseID is the key.
 //
 // Input is the validated argument object for the tool.
 //
@@ -108,11 +151,12 @@ type ListResponse struct {
 // ErrorClassApprovalRequired, once that approval is approved. It works once,
 // for the caller, tool and Input the approval was asked for.
 type InvokeRequest struct {
-	ToolUseID   string         `json:"tool_use_id"`
-	Input       map[string]any `json:"input"`
-	TimeoutMS   int            `json:"timeout_ms"`
-	SessionID   string         `json:"-"`
-	ApprovalRef string         `json:"-"`
+	ToolUseID    string         `json:"tool_use_id"`
+	OperationKey string         `json:"operation_key,omitempty"`
+	Input        map[string]any `json:"input"`
+	TimeoutMS    int            `json:"timeout_ms"`
+	SessionID    string         `json:"-"`
+	ApprovalRef  string         `json:"-"`
 }
 
 // The headers InvokeRequest.SessionID and ApprovalRef travel in.
@@ -185,16 +229,45 @@ const (
 // MaxResultTokens may pre-emptively persist the full result to DS File,
 // set ArtifactFileID, put a stable summary stub in Output, and set
 // Truncated.
+//
+// Output is for people and models. Result and Effects are the evidence: what
+// one step binds from another and what a check is proven on, never parsed
+// from Output. Result validates against ToolEntry.OutputSchema. Effects holds
+// one Receipt per effect of the call.
 type InvokeResult struct {
-	ToolUseID           string    `json:"tool_use_id"`
-	Output              string    `json:"output"`
-	ArtifactFileID      string    `json:"artifact_file_id,omitempty"`
-	ArtifactContentType string    `json:"artifact_content_type,omitempty"`
-	TokensOut           int       `json:"tokens_out"`
-	Truncated           bool      `json:"truncated"`
-	StartedAt           time.Time `json:"started_at"`
-	CompletedAt         time.Time `json:"completed_at"`
+	ToolUseID           string          `json:"tool_use_id"`
+	Output              string          `json:"output"`
+	Result              json.RawMessage `json:"result,omitempty"`
+	Effects             []Receipt       `json:"effects,omitempty"`
+	ArtifactFileID      string          `json:"artifact_file_id,omitempty"`
+	ArtifactContentType string          `json:"artifact_content_type,omitempty"`
+	TokensOut           int             `json:"tokens_out"`
+	Truncated           bool            `json:"truncated"`
+	StartedAt           time.Time       `json:"started_at"`
+	CompletedAt         time.Time       `json:"completed_at"`
 }
+
+// Receipt is what a call did to one resource.
+//
+// Resource is what the effect addressed and Version what it left there, when
+// the resource is versioned. ReadBack is the reference that reads the effect
+// back through ToolEntry.Verify. It is never a bearer token or a signed URL.
+type Receipt struct {
+	Resource string         `json:"resource"`
+	Version  string         `json:"version,omitempty"`
+	Outcome  ReceiptOutcome `json:"outcome"`
+	ReadBack string         `json:"read_back,omitempty"`
+}
+
+// ReceiptOutcome is how one effect ended.
+type ReceiptOutcome string
+
+const (
+	ReceiptApplied ReceiptOutcome = "applied" // the owning service confirmed it
+	ReceiptRefused ReceiptOutcome = "refused" // the owning service declined; nothing changed
+	ReceiptFailed  ReceiptOutcome = "failed"  // it was attempted and confirmed not applied
+	ReceiptUnknown ReceiptOutcome = "unknown" // it may have applied: settle it before any retry
+)
 
 // StartEvent is the payload of the SSE `start` frame. It carries the
 // server's view of when execution began, for client-side timing.

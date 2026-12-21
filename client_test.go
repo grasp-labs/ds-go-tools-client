@@ -349,6 +349,79 @@ func TestError_InterfaceAndIs(t *testing.T) {
 	}
 }
 
+// The evidence of a call reads the same from a JSON response and a terminal
+// SSE frame, on a result and on an error, and the key it ran under is sent.
+func TestInvoke_EvidenceIsTheSameOnJSONAndSSE(t *testing.T) {
+	const (
+		result  = `{"tool_use_id":"tu-1","output":"OK","result":{"hours":37.50},"effects":[{"resource":"/channels/email/knut@acme.no","outcome":"applied","read_back":"/channels/messages/m1"}],"tokens_out":1,"truncated":false,"started_at":"2025-01-02T03:04:05Z","completed_at":"2025-01-02T03:04:06Z"}`
+		failure = `{"class":"upstream_unavailable","message":"no answer","effects":[{"resource":"/channels/email/knut@acme.no","outcome":"unknown"}]}`
+	)
+	fail := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req InvokeRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.OperationKey != "goal-1/send/2026-W52" {
+			t.Errorf("operation_key = %q, err %v", req.OperationKey, err)
+		}
+		sse := r.Header.Get("Accept") == "text/event-stream"
+		switch {
+		case sse && fail:
+			writeSSE(w, "error", failure)
+		case sse:
+			writeSSE(w, "result", result)
+		case fail:
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(failure))
+		default:
+			_, _ = w.Write([]byte(result))
+		}
+	}))
+	defer srv.Close()
+
+	c, ctx := New(srv.URL), context.Background()
+	req := InvokeRequest{ToolUseID: "tu-1", OperationKey: "goal-1/send/2026-W52"}
+	buffered, err := c.Invoke(ctx, "tok", "send", req)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	streamed, err := c.InvokeStream(ctx, "tok", "send", req, StreamHandler{})
+	if err != nil {
+		t.Fatalf("InvokeStream: %v", err)
+	}
+	want := []Receipt{{Resource: "/channels/email/knut@acme.no", Outcome: ReceiptApplied, ReadBack: "/channels/messages/m1"}}
+	if !reflect.DeepEqual(buffered, streamed) || !reflect.DeepEqual(buffered.Effects, want) {
+		t.Errorf("buffered = %+v, streamed = %+v", buffered, streamed)
+	}
+	if string(buffered.Result) != `{"hours":37.50}` {
+		t.Errorf("result = %s, want its bytes as sent", buffered.Result)
+	}
+
+	fail = true
+	want = []Receipt{{Resource: "/channels/email/knut@acme.no", Outcome: ReceiptUnknown}}
+	_, err = c.Invoke(ctx, "tok", "send", req)
+	_, streamErr := c.InvokeStream(ctx, "tok", "send", req, StreamHandler{})
+	for path, err := range map[string]error{"json": err, "sse": streamErr} {
+		var te *Error
+		if !errors.As(err, &te) || te.Class != ErrorClassUpstreamUnavailable || !reflect.DeepEqual(te.Effects, want) {
+			t.Errorf("%s: err = %+v", path, err)
+		}
+	}
+}
+
+// A v1 caller's request and a v1 tool's entry and result are unchanged on the wire.
+func TestEvidenceFieldsAreOmittedWhenUnset(t *testing.T) {
+	for _, v := range []any{InvokeRequest{ToolUseID: "tu-1"}, ToolEntry{}, InvokeResult{}, Error{}} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range []string{"operation_key", "retry", "retry_window_s", "output_schema", "verify", "result", "effects"} {
+			if strings.Contains(string(b), `"`+field+`"`) {
+				t.Errorf("%T carries %s when unset: %s", v, field, b)
+			}
+		}
+	}
+}
+
 func TestHTTPStatusFor_Roundtrip(t *testing.T) {
 	classes := []ErrorClass{
 		ErrorClassValidation,
