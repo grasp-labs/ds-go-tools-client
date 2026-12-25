@@ -68,9 +68,13 @@ const (
 
 // Verify says how an effect of a tool is read back: invoke ToolID with
 // Receipt.ReadBack as the Input property Ref.
+//
+// ByKey is the reference for a call that left no receipt: a template with
+// {key} where the URL-escaped operation key goes.
 type Verify struct {
 	ToolID string `json:"tool_id"`
 	Ref    string `json:"ref"`
+	ByKey  string `json:"by_key,omitempty"`
 }
 
 // ToolEntry is the catalogue record for a single tool. It is what
