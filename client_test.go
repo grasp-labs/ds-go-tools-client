@@ -96,6 +96,22 @@ func TestGet_OK(t *testing.T) {
 	}
 }
 
+func TestGet_Actions(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"tool_id":"cat","actions":[{"path":"/files/{id}/content","actions":["file:getFile"],"resource":"crn:aic:*:file::file:{id}"}]}`))
+	}))
+	defer srv.Close()
+
+	got, err := New(srv.URL).Get(context.Background(), "tok", "cat")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	want := []ToolAction{{Path: "/files/{id}/content", Actions: []string{"file:getFile"}, Resource: "crn:aic:*:file::file:{id}"}}
+	if !reflect.DeepEqual(got.Actions, want) {
+		t.Errorf("Actions = %+v, want %+v", got.Actions, want)
+	}
+}
+
 func TestGet_NotFoundReturnsTypedError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)

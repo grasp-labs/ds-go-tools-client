@@ -101,6 +101,10 @@ type Verify struct {
 //
 // OutputSchema is the versioned JSON Schema InvokeResult.Result validates
 // against. A tool without one returns no Result.
+//
+// Actions is what a call takes at the services behind the tool, per path. It is
+// empty for a tool that addresses no path. tools:invokeTool on the tool itself
+// is taken by every call, so it is not listed.
 type ToolEntry struct {
 	ToolID              string            `json:"tool_id"`
 	Name                string            `json:"name"`
@@ -112,6 +116,7 @@ type ToolEntry struct {
 	RetryWindowS        int64             `json:"retry_window_s,omitempty"`
 	Verify              *Verify           `json:"verify,omitempty"`
 	ResourceKey         string            `json:"resource_key,omitempty"`
+	Actions             []ToolAction      `json:"actions,omitempty"`
 	Tags                []string          `json:"tags"`
 	Cost                int               `json:"cost"`
 	SupportsStreaming   bool              `json:"supports_streaming"`
@@ -119,6 +124,19 @@ type ToolEntry struct {
 	SchemaTokenEstimate int               `json:"schema_token_estimate"`
 	SourceVersion       string            `json:"source_version"`
 	ModifiedAt          time.Time         `json:"modified_at"`
+}
+
+// ToolAction is what a call takes on the paths Path matches. Entries may share a
+// Path, and a call takes all that match.
+//
+// In Path, {name} is one segment and {name...} the rest. Resource is the CRN the
+// Actions are checked on, with the same names filled in:
+//
+//	{Path: "/files/{id}/content", Actions: ["file:getFile"], Resource: "crn:aic:*:file::file:{id}"}
+type ToolAction struct {
+	Path     string   `json:"path"`
+	Actions  []string `json:"actions"`
+	Resource string   `json:"resource"`
 }
 
 // ListResponse is the page returned from the List endpoint.

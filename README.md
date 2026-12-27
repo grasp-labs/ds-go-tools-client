@@ -41,6 +41,11 @@ field once `ds-tools` passes its tests for it.
 **Target:** `handle` and progress events for long operations. See
 `ds-tools/docs/autonomous-execution.md`.
 
+**Actions per path.** `ToolEntry.actions` lists the ds-iam actions a call takes,
+by path, with the CRN they are checked on. `ds-config` compiles an agent's policy
+from it. A tool that addresses a path and lists none has not declared them yet:
+refuse to compile a grant for it.
+
 ## For ds-mcp (the consumer)
 
 ```go
