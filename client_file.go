@@ -1,7 +1,6 @@
 package toolsclient
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -214,23 +213,18 @@ type ctxReaderAt struct {
 
 func (r ctxReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	if err := r.ctx.Err(); err != nil {
-		return 0, err
+		return 0, mapTransportError(r.ctx, err)
 	}
 	return r.ReaderAt.ReadAt(p, off)
 }
 
 func (c *Client) prepareAttachment(ctx context.Context, w *AttachmentWrite, token string) (json.RawMessage, error) {
-	buf, err := json.Marshal(map[string]any{
+	req, err := c.newJSONRequest(ctx, http.MethodPost, c.baseURL+"/tools/write/uploads/", token, map[string]any{
 		"input": w.Request.Input, "operation_id": w.OperationID, "size": w.Size, "sha256": w.SHA256,
 	})
 	if err != nil {
 		return nil, err
 	}
-	req, err := c.newRequest(ctx, http.MethodPost, c.baseURL+"/tools/write/uploads/", token, bytes.NewReader(buf))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
 	w.Request.setHeaders(req.Header)
 	var record json.RawMessage
 	err = c.doJSON(req, &record)
@@ -240,20 +234,9 @@ func (c *Client) prepareAttachment(ctx context.Context, w *AttachmentWrite, toke
 func (w *AttachmentWrite) filePath() string { return "/file/" + w.FileID + "/" }
 
 func (c *Client) fileRequest(ctx context.Context, token, method, path string, body any, headers ...http.Header) (json.RawMessage, error) {
-	var r io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		r = bytes.NewReader(b)
-	}
-	req, err := c.newRequest(ctx, method, c.baseURL+path, token, r)
+	req, err := c.newJSONRequest(ctx, method, c.baseURL+path, token, body)
 	if err != nil {
 		return nil, err
-	}
-	if r != nil {
-		req.Header.Set("Content-Type", "application/json")
 	}
 	if method == http.MethodGet {
 		req.Header.Set("Cache-Control", "no-cache")
@@ -310,7 +293,7 @@ func (w *AttachmentWrite) receipt(data json.RawMessage, file attachmentRecord) (
 		"_meta": map[string]any{"source": "files", "content_uploaded": true},
 	})
 	if err != nil {
-		return nil, err
+		return nil, uncertainUpload()
 	}
 	return &InvokeResult{ToolUseID: w.Request.ToolUseID, Output: string(output)}, nil
 }

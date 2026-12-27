@@ -25,6 +25,9 @@ import "context"
 // requested SSE, emit writes a `chunk` frame; when the client requested
 // JSON, emit buffers (or no-ops, depending on the policy implemented in
 // the handler). The Service implementation does not need to know which.
+//
+// Approvals are not part of Service: the HTTP layer decides a call before
+// Invoke, and answers Client.Admit itself.
 type Service interface {
 	List(ctx context.Context, sinceVersion string) (*ListResponse, error)
 	Get(ctx context.Context, toolID string) (*ToolEntry, error)

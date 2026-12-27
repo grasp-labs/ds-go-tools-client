@@ -20,7 +20,7 @@ func TestList_OK(t *testing.T) {
 		if got, want := r.Method, http.MethodGet; got != want {
 			t.Errorf("method = %q, want %q", got, want)
 		}
-		if got, want := r.URL.Path, "/tools/v1/tools"; got != want {
+		if got, want := r.URL.Path, "/tools/v1/tools/"; got != want {
 			t.Errorf("path = %q, want %q", got, want)
 		}
 		if got, want := r.URL.Query().Get("since_version"), "v42"; got != want {
@@ -79,7 +79,7 @@ func TestList_FirstSyncOmitsSinceVersion(t *testing.T) {
 
 func TestGet_OK(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got, want := r.URL.Path, "/tools/echo"; got != want {
+		if got, want := r.URL.Path, "/tools/echo/"; got != want {
 			t.Errorf("path = %q, want %q", got, want)
 		}
 		_, _ = w.Write([]byte(`{"tool_id":"echo","name":"Echo"}`))
@@ -137,7 +137,7 @@ func TestInvoke_OK(t *testing.T) {
 		if r.Method != http.MethodPost {
 			t.Errorf("method = %q", r.Method)
 		}
-		if r.URL.Path != "/tools/echo/invoke" {
+		if r.URL.Path != "/tools/echo/invoke/" {
 			t.Errorf("path = %q", r.URL.Path)
 		}
 		if got, want := r.Header.Get("Accept"), "application/json"; got != want {
@@ -236,7 +236,7 @@ func TestInvoke_ApprovalRequiredThenRetriedUnderTheApproval(t *testing.T) {
 // Several calls are asked about in one request, and answered one by one.
 func TestAdmit(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/admit" || r.Header.Get("Authorization") != "Bearer tok" {
+		if r.Method != http.MethodPost || r.URL.Path != "/admit/" || r.Header.Get("Authorization") != "Bearer tok" {
 			t.Errorf("request = %s %s as %q", r.Method, r.URL.Path, r.Header.Get("Authorization"))
 		}
 		if got := r.Header.Get(HeaderSessionID); got != "sess-1" {
@@ -404,6 +404,118 @@ func TestInvoke_EvidenceIsTheSameOnJSONAndSSE(t *testing.T) {
 		if !errors.As(err, &te) || te.Class != ErrorClassUpstreamUnavailable || !reflect.DeepEqual(te.Effects, want) {
 			t.Errorf("%s: err = %+v", path, err)
 		}
+	}
+}
+
+// everyCall makes each catalogue and invoke call once and returns its error.
+func everyCall(ctx context.Context, c *Client) map[string]error {
+	req := InvokeRequest{ToolUseID: "tu-1"}
+	_, list := c.List(ctx, "tok", "")
+	_, get := c.Get(ctx, "tok", "echo")
+	_, invoke := c.Invoke(ctx, "tok", "echo", req)
+	_, stream := c.InvokeStream(ctx, "tok", "echo", req, StreamHandler{})
+	_, admit := c.Admit(ctx, "tok", AdmitRequest{Calls: []AdmitCall{{ToolID: "echo"}}})
+	return map[string]error{"List": list, "Get": get, "Invoke": invoke, "InvokeStream": stream, "Admit": admit}
+}
+
+// However a call fails, the caller can branch on the class.
+func TestEveryFailureIsAnError(t *testing.T) {
+	partial := func(w http.ResponseWriter) {
+		_, _ = io.WriteString(w, `{"tool_use_id":"tu`)
+		_ = http.NewResponseController(w).Flush()
+	}
+	for name, tc := range map[string]struct {
+		handler http.HandlerFunc
+		want    error
+	}{
+		"deadline while reading the body": {func(w http.ResponseWriter, r *http.Request) { partial(w); <-r.Context().Done() }, ErrTimeout},
+		"connection lost in the body":     {func(w http.ResponseWriter, _ *http.Request) { partial(w); panic(http.ErrAbortHandler) }, ErrUpstreamUnavailable},
+		"refused without a body":          {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }, ErrUnauthorised},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.handler)
+			defer srv.Close()
+			// A fresh deadline per call: everyCall would spend a shared one.
+			client := New(srv.URL, WithHTTPClient(&http.Client{Timeout: 200 * time.Millisecond}))
+			for call, err := range everyCall(t.Context(), client) {
+				if !errors.Is(err, tc.want) {
+					t.Errorf("%s = %v, want %v", call, err, tc.want)
+				}
+			}
+		})
+	}
+
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	for call, err := range everyCall(t.Context(), New(gone.URL)) {
+		if !errors.Is(err, ErrUpstreamUnavailable) {
+			t.Errorf("no server: %s = %v", call, err)
+		}
+	}
+	for call, err := range everyCall(t.Context(), New("://bad")) {
+		if !errors.Is(err, ErrInternal) {
+			t.Errorf("bad base URL: %s = %v", call, err)
+		}
+	}
+}
+
+func TestInvoke_RejectsWhatCannotBeSentOrRead(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "<html>") }))
+	defer srv.Close()
+	c := New(srv.URL)
+	for name, tc := range map[string]struct {
+		toolID string
+		req    InvokeRequest
+		want   error
+	}{
+		"no tool id":        {"", InvokeRequest{ToolUseID: "tu-1"}, ErrValidation},
+		"input is not JSON": {"echo", InvokeRequest{ToolUseID: "tu-1", Input: map[string]any{"x": make(chan int)}}, ErrValidation},
+		"reply is not JSON": {"echo", InvokeRequest{ToolUseID: "tu-1"}, ErrInternal},
+	} {
+		if _, err := c.Invoke(t.Context(), "tok", tc.toolID, tc.req); !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", name, err, tc.want)
+		}
+	}
+}
+
+// A caller may index Outcomes and Approvals by call.
+func TestAdmit_AnswersEveryCallOrFails(t *testing.T) {
+	var reply string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, reply) }))
+	defer srv.Close()
+	for _, tc := range []struct {
+		calls int
+		reply string
+		want  error
+	}{
+		{0, "", ErrValidation},
+		{MaxAdmitCalls + 1, "", ErrValidation},
+		{2, `{"outcomes":["allowed"]}`, ErrInternal},
+		{2, `{"outcomes":["asked","asked"],"approvals":[{"id":"ap-1"}]}`, ErrInternal},
+		{2, `{"outcomes":["asked","denied"]}`, nil},
+	} {
+		reply = tc.reply
+		if _, err := New(srv.URL).Admit(t.Context(), "tok", AdmitRequest{Calls: make([]AdmitCall, tc.calls)}); !errors.Is(err, tc.want) {
+			t.Errorf("%d calls, reply %s: %v, want %v", tc.calls, tc.reply, err, tc.want)
+		}
+	}
+}
+
+func TestMapTransportError_AsksTheContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := mapTransportError(ctx, errors.New("connection closed")); !errors.Is(err, ErrCancelled) {
+		t.Errorf("err = %v, want cancelled", err)
+	}
+}
+
+func TestError_NilAndBare(t *testing.T) {
+	var none *Error
+	if none.Error() != "<nil>" || !none.Is(nil) || none.Is(ErrTimeout) {
+		t.Error("a nil *Error must read as nil and match nothing else")
+	}
+	if got := ErrTimeout.Error(); got != "timeout" {
+		t.Errorf("Error() = %q, want the class alone", got)
 	}
 }
 

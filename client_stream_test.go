@@ -161,6 +161,24 @@ func TestInvokeStream_UnknownEventTypeIgnored(t *testing.T) {
 	}
 }
 
+func TestParseSSE(t *testing.T) {
+	for name, tc := range map[string]struct {
+		frames string
+		want   error
+	}{
+		"heartbeats and unused fields": {": ping\n\nid: 1\nretry: 5\nbare\nevent: result\ndata: {\"output\":\"done\"}\n\n", nil},
+		"unreadable chunk is skipped":  {"event: chunk\ndata: {\n\nevent: result\ndata: {\"output\":\"done\"}\n\n", nil},
+		"unreadable result":            {"event: result\ndata: {\n\n", ErrInternal},
+		"unreadable error":             {"event: error\ndata: {}\n\n", ErrInternal},
+	} {
+		onChunk := func(text string) { t.Errorf("%s: chunk %q", name, text) }
+		res, err := parseSSE(t.Context(), strings.NewReader(tc.frames), StreamHandler{OnChunk: onChunk})
+		if !errors.Is(err, tc.want) || (err == nil && res.Output != "done") {
+			t.Errorf("%s: result %+v, err %v, want %v", name, res, err, tc.want)
+		}
+	}
+}
+
 func TestInvokeStream_ContextCancelMidStream(t *testing.T) {
 	releaseHandler := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

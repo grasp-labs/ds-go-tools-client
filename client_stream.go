@@ -2,14 +2,11 @@ package toolsclient
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"strings"
 )
 
@@ -22,6 +19,9 @@ import (
 // OnChunk fires for each `chunk` event. The chunk text is exactly
 // what the server emitted; concatenating chunks in order yields the
 // streamed body.
+//
+// A start or chunk that cannot be decoded is skipped, not an error: the
+// tool ran, and the result's Output is authoritative.
 //
 // The terminal `result` and `error` frames are *not* delivered via
 // callbacks — they are returned from InvokeStream as (*InvokeResult,
@@ -43,27 +43,12 @@ type StreamHandler struct {
 // not block indefinitely; if you need to hand chunks to another
 // goroutine, push them onto a buffered channel inside the callback.
 func (c *Client) InvokeStream(ctx context.Context, bearer, toolID string, body InvokeRequest, h StreamHandler) (*InvokeResult, error) {
-	if toolID == "" {
-		return nil, &Error{Class: ErrorClassValidation, Message: "tool_id is required"}
-	}
-	if body.ToolUseID == "" {
-		return nil, &Error{Class: ErrorClassValidation, Message: "tool_use_id is required"}
-	}
-
-	u := c.baseURL + "/tools/" + url.PathEscape(toolID) + "/invoke"
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, fmt.Errorf("marshal invoke request: %w", err)
-	}
-
-	req, err := c.newRequest(ctx, http.MethodPost, u, bearer, bytes.NewReader(buf))
+	req, err := c.newInvokeRequest(ctx, bearer, toolID, body)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Cache-Control", "no-cache")
-	body.setHeaders(req.Header)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

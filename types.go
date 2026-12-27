@@ -163,7 +163,8 @@ type InvokeRequest struct {
 	ApprovalRef  string         `json:"-"`
 }
 
-// The headers InvokeRequest.SessionID and ApprovalRef travel in.
+// The headers InvokeRequest.SessionID and ApprovalRef travel in. They are not
+// in the body, so a server must read them from here.
 const (
 	HeaderSessionID   = "X-Session-Id"
 	HeaderApprovalRef = "X-Approval-Ref"

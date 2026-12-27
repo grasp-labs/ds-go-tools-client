@@ -32,12 +32,10 @@ type Client struct {
 // Option configures a Client at construction time.
 type Option func(*Client)
 
-// WithHTTPClient overrides the *http.Client used for non-streaming
-// calls. Use it to set timeouts, transports, or instrumented round
-// trippers. Streaming calls reuse this client too; if you set a
-// short Timeout, streaming will be capped by it — pass a separate
-// client without Timeout if that's a problem (the SSE call honours
-// context cancellation regardless).
+// WithHTTPClient overrides the *http.Client used for calls to DS Tools and
+// DS File. Use it to set transports or instrumented round trippers. Its
+// Timeout covers a whole request, so a short one also cuts off streams and
+// attachment uploads: bound each call with its context instead.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(c *Client) {
 		if hc != nil {
@@ -59,8 +57,8 @@ func WithUserAgent(ua string) Option {
 // version-prefixed path root, for example
 // "https://tools.example.com/tools/v1".
 //
-// If no WithHTTPClient option is supplied, http.DefaultClient is used.
-// Callers that care about timeouts should pass their own.
+// If no WithHTTPClient option is supplied, http.DefaultClient is used. It
+// has no timeout: give each call a context with a deadline.
 func New(baseURL string, opts ...Option) *Client {
 	c := &Client{
 		baseURL:    strings.TrimRight(baseURL, "/"),
@@ -80,16 +78,14 @@ func (c *Client) BaseURL() string { return c.baseURL }
 // first sync; afterwards, pass the previously returned NextPageToken
 // (or the highest SourceVersion already cached).
 func (c *Client) List(ctx context.Context, bearer, sinceVersion string) (*ListResponse, error) {
-	u := c.baseURL + "/tools"
+	u := c.baseURL + "/tools/"
 	if sinceVersion != "" {
 		u += "?since_version=" + url.QueryEscape(sinceVersion)
 	}
-
-	req, err := c.newRequest(ctx, http.MethodGet, u, bearer, nil)
+	req, err := c.newJSONRequest(ctx, http.MethodGet, u, bearer, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
 
 	var out ListResponse
 	if err := c.doJSON(req, &out); err != nil {
@@ -103,13 +99,10 @@ func (c *Client) Get(ctx context.Context, bearer, toolID string) (*ToolEntry, er
 	if toolID == "" {
 		return nil, &Error{Class: ErrorClassValidation, Message: "tool_id is required"}
 	}
-	u := c.baseURL + "/tools/" + url.PathEscape(toolID)
-
-	req, err := c.newRequest(ctx, http.MethodGet, u, bearer, nil)
+	req, err := c.newJSONRequest(ctx, http.MethodGet, c.baseURL+"/tools/"+url.PathEscape(toolID)+"/", bearer, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
 
 	var out ToolEntry
 	if err := c.doJSON(req, &out); err != nil {
@@ -124,26 +117,10 @@ func (c *Client) Get(ctx context.Context, bearer, toolID string) (*ToolEntry, er
 //
 // Use InvokeStream when you want to consume progressive chunks.
 func (c *Client) Invoke(ctx context.Context, bearer, toolID string, body InvokeRequest) (*InvokeResult, error) {
-	if toolID == "" {
-		return nil, &Error{Class: ErrorClassValidation, Message: "tool_id is required"}
-	}
-	if body.ToolUseID == "" {
-		return nil, &Error{Class: ErrorClassValidation, Message: "tool_use_id is required"}
-	}
-
-	u := c.baseURL + "/tools/" + url.PathEscape(toolID) + "/invoke"
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, fmt.Errorf("marshal invoke request: %w", err)
-	}
-
-	req, err := c.newRequest(ctx, http.MethodPost, u, bearer, bytes.NewReader(buf))
+	req, err := c.newInvokeRequest(ctx, bearer, toolID, body)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	body.setHeaders(req.Header)
 
 	var out InvokeResult
 	if err := c.doJSON(req, &out); err != nil {
@@ -153,32 +130,72 @@ func (c *Client) Invoke(ctx context.Context, bearer, toolID string, body InvokeR
 }
 
 // Admit asks whether the calls in body may be made, and has an approval
-// recorded for those that wait for a person. It runs nothing.
+// recorded for those that wait for a person. It runs nothing. The answer
+// always holds one outcome per call.
 func (c *Client) Admit(ctx context.Context, bearer string, body AdmitRequest) (*AdmitResponse, error) {
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, fmt.Errorf("marshal admit request: %w", err)
+	n := len(body.Calls)
+	if n == 0 || n > MaxAdmitCalls {
+		return nil, &Error{Class: ErrorClassValidation, Message: fmt.Sprintf("calls must hold 1 to %d calls", MaxAdmitCalls)}
 	}
-	req, err := c.newRequest(ctx, http.MethodPost, c.baseURL+"/admit", bearer, bytes.NewReader(buf))
+	req, err := c.newJSONRequest(ctx, http.MethodPost, c.baseURL+"/admit/", bearer, body)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
 	InvokeRequest{SessionID: body.SessionID}.setHeaders(req.Header)
 
 	var out AdmitResponse
 	if err := c.doJSON(req, &out); err != nil {
 		return nil, err
 	}
+	if len(out.Outcomes) != n || (out.Approvals != nil && len(out.Approvals) != n) {
+		return nil, &Error{Class: ErrorClassInternal, Message: "admit response does not answer each call"}
+	}
 	return &out, nil
+}
+
+// newInvokeRequest builds the request Invoke and InvokeStream share.
+func (c *Client) newInvokeRequest(ctx context.Context, bearer, toolID string, body InvokeRequest) (*http.Request, error) {
+	if toolID == "" {
+		return nil, &Error{Class: ErrorClassValidation, Message: "tool_id is required"}
+	}
+	if body.ToolUseID == "" {
+		return nil, &Error{Class: ErrorClassValidation, Message: "tool_use_id is required"}
+	}
+	req, err := c.newJSONRequest(ctx, http.MethodPost, c.baseURL+"/tools/"+url.PathEscape(toolID)+"/invoke/", bearer, body)
+	if err != nil {
+		return nil, err
+	}
+	body.setHeaders(req.Header)
+	return req, nil
+}
+
+// newJSONRequest builds a request that accepts JSON and, unless body is
+// nil, sends it as JSON.
+func (c *Client) newJSONRequest(ctx context.Context, method, u, bearer string, body any) (*http.Request, error) {
+	var r io.Reader
+	if body != nil {
+		buf, err := json.Marshal(body)
+		if err != nil {
+			return nil, &Error{Class: ErrorClassValidation, Message: "encode request: " + err.Error()}
+		}
+		r = bytes.NewReader(buf)
+	}
+	req, err := c.newRequest(ctx, method, u, bearer, r)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	return req, nil
 }
 
 // newRequest builds an http.Request with the standard headers applied.
 func (c *Client) newRequest(ctx context.Context, method, u, bearer string, body io.Reader) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, method, u, body)
 	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
+		return nil, &Error{Class: ErrorClassInternal, Message: "build request: " + err.Error()}
 	}
 	if c.userAgent != "" {
 		req.Header.Set("User-Agent", c.userAgent)
@@ -200,7 +217,7 @@ func (r InvokeRequest) setHeaders(h http.Header) {
 }
 
 // doJSON performs a JSON request and decodes the 2xx body into out.
-// Non-2xx responses are decoded into *Error.
+// Every failure is an *Error.
 func (c *Client) doJSON(req *http.Request, out any) error {
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -209,20 +226,19 @@ func (c *Client) doJSON(req *http.Request, out any) error {
 
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if out == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			return nil
-		}
-		// NOTE: unknown fields are *permitted* — older clients must
-		// keep working when the server adds non-breaking fields.
-		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-			return fmt.Errorf("decode response: %w", err)
-		}
-		return nil
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return parseHTTPError(resp)
 	}
-
-	return parseHTTPError(resp)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return mapTransportError(req.Context(), err)
+	}
+	// NOTE: unknown fields are *permitted* — older clients must
+	// keep working when the server adds non-breaking fields.
+	if err := json.Unmarshal(body, out); err != nil {
+		return &Error{Class: ErrorClassInternal, Message: "decode response: " + err.Error()}
+	}
+	return nil
 }
 
 // parseHTTPError reads the response body and returns an *Error. The
@@ -248,27 +264,16 @@ func parseHTTPError(resp *http.Response) error {
 	return e
 }
 
-// mapTransportError converts a Go HTTP transport error into an *Error
-// when the error reflects a known failure mode.
+// mapTransportError converts a Go HTTP transport error into an *Error.
+// Some transports do not surface that the context ended, so ctx is asked
+// too.
 func mapTransportError(ctx context.Context, err error) error {
-	if err == nil {
-		return nil
-	}
+	class := ErrorClassUpstreamUnavailable
 	switch {
-	case errors.Is(err, context.Canceled):
-		return &Error{Class: ErrorClassCancelled, Message: err.Error()}
-	case errors.Is(err, context.DeadlineExceeded):
-		return &Error{Class: ErrorClassTimeout, Message: err.Error()}
+	case errors.Is(err, context.Canceled), errors.Is(ctx.Err(), context.Canceled):
+		class = ErrorClassCancelled
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(ctx.Err(), context.DeadlineExceeded):
+		class = ErrorClassTimeout
 	}
-	// Best-effort: if the context is done but the error didn't surface
-	// it (some transports wrap), prefer the context's reason.
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		if errors.Is(ctxErr, context.Canceled) {
-			return &Error{Class: ErrorClassCancelled, Message: err.Error()}
-		}
-		if errors.Is(ctxErr, context.DeadlineExceeded) {
-			return &Error{Class: ErrorClassTimeout, Message: err.Error()}
-		}
-	}
-	return &Error{Class: ErrorClassUpstreamUnavailable, Message: err.Error()}
+	return &Error{Class: class, Message: err.Error()}
 }

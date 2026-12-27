@@ -1,6 +1,6 @@
 # ds-go-tools-client
 
-![Build](https://github.com/grasp-labs/ds-go-tools-client/actions/workflows/ci.yml/badge.svg)
+![Build](https://github.com/grasp-labs/ds-go-tools-client/actions/workflows/ci.yaml/badge.svg)
 [![Go Report Card](https://goreportcard.com/badge/github.com/grasp-labs/ds-go-tools-client)](https://goreportcard.com/report/github.com/grasp-labs/ds-go-tools-client)
 [![codecov](https://codecov.io/gh/grasp-labs/ds-go-tools-client/branch/main/graph/badge.svg)](https://codecov.io/gh/grasp-labs/ds-go-tools-client)
 [![GitHub release](https://img.shields.io/github/v/release/grasp-labs/ds-go-tools-client)](https://github.com/grasp-labs/ds-go-tools-client/releases)
@@ -26,9 +26,8 @@ module is the executable form of that contract.
 
 ## Versioning
 
-`v0.x.y` while we iterate. Once the surface stabilises we tag `v1.0.0`
-and follow strict semver — any breaking change to a wire type or to a
-public function signature requires a major bump.
+Strict semver: any breaking change to a wire type or to a public function
+signature requires a major bump.
 
 Adding new optional JSON fields to existing types is *not* a breaking
 change. The client deliberately tolerates unknown fields when decoding
@@ -47,17 +46,16 @@ field once `ds-tools` passes its tests for it.
 ```go
 import toolsclient "github.com/grasp-labs/ds-go-tools-client"
 
+// Bound each call with its ctx. An http.Client Timeout covers the whole
+// request, so it also cuts off streams and attachment uploads.
 c := toolsclient.New(
     "https://tools.example.com/tools/v1",
-    toolsclient.WithHTTPClient(&http.Client{Timeout: 10 * time.Second}),
     toolsclient.WithUserAgent("ds-mcp/" + buildinfo.Version),
 )
 
 // Sync job — pull the catalogue since the last seen version.
 page, err := c.List(ctx, bearer, lastSeenVersion)
 if err != nil {
-    // err is always *toolsclient.Error from a successful round-trip; only
-    // transport/build failures appear as other types.
     return fmt.Errorf("list tools: %w", err)
 }
 for _, entry := range page.Data {
@@ -66,9 +64,10 @@ for _, entry := range page.Data {
 
 // Dispatcher — invoke a tool.
 res, err := c.Invoke(ctx, bearer, toolID, toolsclient.InvokeRequest{
-    ToolUseID: modelToolUseID,
-    Input:     args,
-    TimeoutMS: 8000,
+    ToolUseID:    modelToolUseID,
+    OperationKey: operationKey, // the same on every retry of this effect
+    Input:        args,
+    TimeoutMS:    8000,
 })
 if err != nil {
     var te *toolsclient.Error
@@ -133,7 +132,10 @@ Every error returned from the client is either a `*toolsclient.Error`
 (server-side failure, parsed from JSON body or SSE `error` frame) or a
 transport-level error wrapped into `*toolsclient.Error` with class
 `upstream_unavailable` / `timeout` / `cancelled` (see
-`mapTransportError`). A call that a rule says a person must approve first returns
+`mapTransportError`). The one exception is a failure of your own
+`AttachmentSource.Reader`, which is wrapped as it is.
+
+A call that a rule says a person must approve first returns
 `approval_required` with `Error.Approval` (`ID`, `Consentable`). Nothing ran.
 Once the approval is approved, retry the same call with
 `InvokeRequest.ApprovalRef` set to its id. `InvokeRequest.SessionID` names the
@@ -150,9 +152,11 @@ You can branch on the class via sentinel matching:
 ```go
 switch {
 case errors.Is(err, toolsclient.ErrTimeout):
-    // retry with longer budget
-case errors.Is(err, toolsclient.ErrUnauthorised):
+    // the outcome is unknown: ToolEntry.Retry says whether to repeat it
+case errors.Is(err, toolsclient.ErrUnauthenticated):
     // refresh token
+case errors.Is(err, toolsclient.ErrUnauthorised):
+    // denied by policy: a new token does not help
 case errors.Is(err, toolsclient.ErrUpstreamUnavailable):
     // circuit break
 }
@@ -188,13 +192,17 @@ func (s *registryService) Invoke(
     emit toolsclient.InvokeEmitter,
 ) (*toolsclient.InvokeResult, error) {
     return s.dispatcher.Run(ctx, dispatcher.Job{
-        ToolID:    toolID,
-        ToolUseID: req.ToolUseID,
-        Input:     req.Input,
-        TimeoutMS: req.TimeoutMS,
+        ToolID:       toolID,
+        ToolUseID:    req.ToolUseID,
+        OperationKey: req.OperationKey,
+        Input:        req.Input,
+        TimeoutMS:    req.TimeoutMS,
     }, emit)
 }
 ```
+
+Every route ends in a slash (`/tools/`, `/tools/{tool_id}/`,
+`/tools/{tool_id}/invoke/`, `/admit/`); the client calls exactly those.
 
 The HTTP handler is responsible for choosing JSON-vs-SSE based on the
 `Accept` header and translating `*toolsclient.Error` (or other errors)
@@ -209,6 +217,10 @@ func (h *Handler) invoke(c echo.Context) error {
             Message: err.Error(),
         })
     }
+    // These travel as headers, so Bind does not set them. Approvals are
+    // decided on them here, before Service.Invoke.
+    req.SessionID = c.Request().Header.Get(toolsclient.HeaderSessionID)
+    req.ApprovalRef = c.Request().Header.Get(toolsclient.HeaderApprovalRef)
     if strings.Contains(c.Request().Header.Get("Accept"), "text/event-stream") {
         return h.streamSSE(c, req)
     }

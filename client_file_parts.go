@@ -86,13 +86,14 @@ func (c *Client) putAttachmentPart(ctx context.Context, rawURL string, r *io.Sec
 	}
 	req.ContentLength = r.Size()
 	// Presigned part URLs are host-only. Do not send API credentials, cookies,
-	// or allow a redirect; also keep the URL out of any diagnostic.
+	// or allow a redirect; also keep the URL out of any diagnostic. A custom
+	// transport could add the former or log the latter, so it is not used here.
 	client := &http.Client{Timeout: c.httpClient.Timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return mapTransportError(ctx, ctx.Err())
 		}
 		return &Error{Class: ErrorClassUpstreamUnavailable, Message: "storage did not confirm the uploaded part"}
 	}
