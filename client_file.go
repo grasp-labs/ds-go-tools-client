@@ -225,7 +225,7 @@ func (c *Client) prepareAttachment(ctx context.Context, w *AttachmentWrite, toke
 	if err != nil {
 		return nil, err
 	}
-	w.Request.setHeaders(req.Header)
+	w.Request.SetHeaders(req.Header)
 	var record json.RawMessage
 	err = c.doJSON(req, &record)
 	return record, err

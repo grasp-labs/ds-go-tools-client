@@ -141,7 +141,7 @@ func (c *Client) Admit(ctx context.Context, bearer string, body AdmitRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	InvokeRequest{SessionID: body.SessionID}.setHeaders(req.Header)
+	InvokeRequest{SessionID: body.SessionID}.SetHeaders(req.Header)
 
 	var out AdmitResponse
 	if err := c.doJSON(req, &out); err != nil {
@@ -165,7 +165,7 @@ func (c *Client) newInvokeRequest(ctx context.Context, bearer, toolID string, bo
 	if err != nil {
 		return nil, err
 	}
-	body.setHeaders(req.Header)
+	body.SetHeaders(req.Header)
 	return req, nil
 }
 
@@ -206,13 +206,15 @@ func (c *Client) newRequest(ctx context.Context, method, u, bearer string, body 
 	return req, nil
 }
 
-// setHeaders writes the parts of an invoke that travel as headers.
-func (r InvokeRequest) setHeaders(h http.Header) {
-	if r.SessionID != "" {
-		h.Set(HeaderSessionID, r.SessionID)
-	}
-	if r.ApprovalRef != "" {
-		h.Set(HeaderApprovalRef, r.ApprovalRef)
+// SetHeaders writes the parts of an invoke that travel as headers. It is for a
+// consumer with a transport of its own; Client calls it itself.
+func (r InvokeRequest) SetHeaders(h http.Header) {
+	for name, value := range map[string]string{
+		HeaderSessionID: r.SessionID, HeaderApprovalRef: r.ApprovalRef, HeaderGoalID: r.GoalID, HeaderParent: r.Parent,
+	} {
+		if value != "" {
+			h.Set(name, value)
+		}
 	}
 }
 

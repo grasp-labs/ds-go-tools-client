@@ -98,7 +98,7 @@ func TestGet_OK(t *testing.T) {
 
 func TestGet_Actions(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"tool_id":"cat","actions":[{"path":"/files/{id}/content","actions":["file:getFile"],"resource":"crn:aic:*:file::file:{id}"}]}`))
+		_, _ = w.Write([]byte(`{"tool_id":"cat","actions":[{"path":"/config/workflows/{id}","actions":["config:getWorkflow"],"resource":"crn:aic:*:config::workflow:{id}"},{"path":"/files/{id}","actions":["file:getFile"],"resource":"crn:aic:*:file::file:**","conditions":{"StringEquals":{"file:id":["{id}"]}}}]}`))
 	}))
 	defer srv.Close()
 
@@ -106,7 +106,13 @@ func TestGet_Actions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	want := []ToolAction{{Path: "/files/{id}/content", Actions: []string{"file:getFile"}, Resource: "crn:aic:*:file::file:{id}"}}
+	want := []ToolAction{
+		{Path: "/config/workflows/{id}", Actions: []string{"config:getWorkflow"}, Resource: "crn:aic:*:config::workflow:{id}"},
+		{
+			Path: "/files/{id}", Actions: []string{"file:getFile"}, Resource: "crn:aic:*:file::file:**",
+			Conditions: map[string]map[string][]string{"StringEquals": {"file:id": {"{id}"}}},
+		},
+	}
 	if !reflect.DeepEqual(got.Actions, want) {
 		t.Errorf("Actions = %+v, want %+v", got.Actions, want)
 	}
@@ -567,6 +573,34 @@ func TestHTTPStatusFor_Roundtrip(t *testing.T) {
 		got := ErrorClassFromHTTPStatus(s)
 		if got != c {
 			t.Errorf("roundtrip %q -> %d -> %q", c, s, got)
+		}
+	}
+}
+
+func TestInvoke_Headers(t *testing.T) {
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header
+		_, _ = w.Write([]byte(`{"handle":"/state/jobs/1"}`))
+	}))
+	defer srv.Close()
+
+	req := InvokeRequest{ToolUseID: "tu-1", SessionID: "s", ApprovalRef: "a", GoalID: "g", Parent: "p"}
+	res, err := New(srv.URL).Invoke(context.Background(), "tok", "run", req)
+	if err != nil || res.Handle != "/state/jobs/1" {
+		t.Fatalf("Invoke = %+v, %v", res, err)
+	}
+	for name, want := range map[string]string{HeaderSessionID: "s", HeaderApprovalRef: "a", HeaderGoalID: "g", HeaderParent: "p"} {
+		if got.Get(name) != want {
+			t.Errorf("%s = %q, want %q", name, got.Get(name), want)
+		}
+	}
+	if _, err := New(srv.URL).Invoke(context.Background(), "tok", "run", InvokeRequest{ToolUseID: "tu-1"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{HeaderSessionID, HeaderApprovalRef, HeaderGoalID, HeaderParent} {
+		if _, sent := got[http.CanonicalHeaderKey(name)]; sent {
+			t.Errorf("%s is sent empty", name)
 		}
 	}
 }

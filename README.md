@@ -18,6 +18,9 @@ This module is intentionally tiny. It contains:
 | `service.go`         | `Service` interface — what ds-tools implements.                  |
 | `client.go`          | HTTP client — what ds-mcp consumes.                              |
 | `client_stream.go`   | SSE consumer for streaming tool invocations.                     |
+| `client_file.go`     | `WriteAttachment`: writes a host's attachment to DS File.        |
+| `client_file_parts.go` | Multipart upload for `WriteAttachment`.                        |
+| `paths.go`           | `ToolEntry.Paths` and `PlainPath`: the paths a call names.       |
 
 A contract change is a single PR here plus a `go.mod` bump on both sides.
 
@@ -38,12 +41,17 @@ server responses.
 `by_key`) on `ToolEntry`, `operation_key` on `InvokeRequest`, `result` and
 `effects[]` on `InvokeResult`, and `effects[]` on `Error`. A tool carries a
 field once `ds-tools` passes its tests for it.
-**Target:** `handle` and progress events for long operations. See
+`handle` on `InvokeResult` is versioned here and not returned yet.
+**Target:** progress events for long operations. See
 `ds-tools/docs/autonomous-execution.md`.
 
+**What a call addresses.** `ToolEntry.Paths(input)` is the one reading of
+`resource_key`, `resource` and `reads`. Everything that decides on a call uses it: the
+rules, an agent's fence, approvals and writes to one resource at a time.
+
 **Actions per path.** `ToolEntry.actions` lists the ds-iam actions a call takes,
-by path, with the CRN they are checked on. `ds-config` compiles an agent's policy
-from it. A tool that addresses a path and lists none has not declared them yet:
+by path, with the CRN they are checked on and the conditions that narrow it. `ds-config` compiles an agent's policy
+from it. A tool that names a path and lists none has not declared them yet:
 refuse to compile a grant for it.
 
 ## For ds-mcp (the consumer)
@@ -226,6 +234,8 @@ func (h *Handler) invoke(c echo.Context) error {
     // decided on them here, before Service.Invoke.
     req.SessionID = c.Request().Header.Get(toolsclient.HeaderSessionID)
     req.ApprovalRef = c.Request().Header.Get(toolsclient.HeaderApprovalRef)
+    req.GoalID = c.Request().Header.Get(toolsclient.HeaderGoalID)
+    req.Parent = c.Request().Header.Get(toolsclient.HeaderParent)
     if strings.Contains(c.Request().Header.Get("Accept"), "text/event-stream") {
         return h.streamSSE(c, req)
     }

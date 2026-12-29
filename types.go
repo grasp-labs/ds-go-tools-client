@@ -97,13 +97,24 @@ type Verify struct {
 // empty, grep takes an optional "path" alongside its required "query",
 // and generate_image requires "prompt" with "path" naming only a
 // destination container. A consumer that hardcodes "path" mis-reads all
-// three, which is why the catalogue states it per tool.
+// three, which is why the catalogue states it per tool. A dot goes into an
+// object, through lists: report's "sections.visual" is the visual of every
+// section.
+//
+// Resource is the path every call addresses, for a tool that takes none: "/work"
+// for exec. A tool has a ResourceKey, a Resource or neither.
+//
+// Reads names the properties, as ResourceKey does, that hold paths the call
+// reads besides: "body.source" for write, "links" and "attachments" for send. In
+// these only a string that begins with "/" is a path, since the same property
+// may hold something else for another resource; the tool must refuse to read any
+// other. Read all three with Paths.
 //
 // OutputSchema is the versioned JSON Schema InvokeResult.Result validates
 // against. A tool without one returns no Result.
 //
 // Actions is what a call takes at the services behind the tool, per path. It is
-// empty for a tool that addresses no path. tools:invokeTool on the tool itself
+// empty for a tool that takes none. tools:invokeTool on the tool itself
 // is taken by every call, so it is not listed.
 type ToolEntry struct {
 	ToolID              string            `json:"tool_id"`
@@ -116,6 +127,8 @@ type ToolEntry struct {
 	RetryWindowS        int64             `json:"retry_window_s,omitempty"`
 	Verify              *Verify           `json:"verify,omitempty"`
 	ResourceKey         string            `json:"resource_key,omitempty"`
+	Resource            string            `json:"resource,omitempty"`
+	Reads               []string          `json:"reads,omitempty"`
 	Actions             []ToolAction      `json:"actions,omitempty"`
 	Tags                []string          `json:"tags"`
 	Cost                int               `json:"cost"`
@@ -129,14 +142,27 @@ type ToolEntry struct {
 // ToolAction is what a call takes on the paths Path matches. Entries may share a
 // Path, and a call takes all that match.
 //
+// Effect is the PathUse.Effect of the paths the entry is for; empty is the
+// tool's own. So what write takes to change a file is not granted on its source.
+// An entry without a Path is taken by every call: query stores a large result,
+// wherever the data is.
+//
 // In Path, {name} is one segment and {name...} the rest. Resource is the CRN the
 // Actions are checked on, with the same names filled in:
 //
-//	{Path: "/files/{id}/content", Actions: ["file:getFile"], Resource: "crn:aic:*:file::file:{id}"}
+//	{Path: "/config/workflows/{id}", Actions: ["config:getWorkflow"], Resource: "crn:aic:*:config::workflow:{id}"}
+//
+// Conditions is the statement's: operator, key, values, with the names filled in
+// too. It narrows a Resource that cannot name the thing itself:
+//
+//	{Path: "/files/{id}", Actions: ["file:getFile"], Resource: "crn:aic:*:file::file:**",
+//		Conditions: {"StringEquals": {"file:id": ["{id}"]}}}
 type ToolAction struct {
-	Path     string   `json:"path"`
-	Actions  []string `json:"actions"`
-	Resource string   `json:"resource"`
+	Path       string                         `json:"path,omitempty"`
+	Effect     Effect                         `json:"effect,omitempty"`
+	Actions    []string                       `json:"actions"`
+	Resource   string                         `json:"resource"`
+	Conditions map[string]map[string][]string `json:"conditions,omitempty"`
 }
 
 // ListResponse is the page returned from the List endpoint.
@@ -172,6 +198,13 @@ type ListResponse struct {
 // X-Approval-Ref: set it when retrying a call that was answered with
 // ErrorClassApprovalRequired, once that approval is approved. It works once,
 // for the caller, tool and Input the approval was asked for.
+//
+// GoalID is the goal the call serves, sent as X-Goal-ID, when that is not the
+// session's own: /work is the goal's, so a later run finds the files of the one
+// before.
+//
+// Parent is the lineage of the run that starts an agent with this call, sent as
+// X-DS-Parent and passed on unchanged. The gateway sets it, never the model.
 type InvokeRequest struct {
 	ToolUseID    string         `json:"tool_use_id"`
 	OperationKey string         `json:"operation_key,omitempty"`
@@ -179,13 +212,17 @@ type InvokeRequest struct {
 	TimeoutMS    int            `json:"timeout_ms"`
 	SessionID    string         `json:"-"`
 	ApprovalRef  string         `json:"-"`
+	GoalID       string         `json:"-"`
+	Parent       string         `json:"-"`
 }
 
-// The headers InvokeRequest.SessionID and ApprovalRef travel in. They are not
-// in the body, so a server must read them from here.
+// The headers InvokeRequest.SessionID, ApprovalRef, GoalID and Parent travel in.
+// They are not in the body, so a server must read them from here.
 const (
 	HeaderSessionID   = "X-Session-Id"
 	HeaderApprovalRef = "X-Approval-Ref"
+	HeaderGoalID      = "X-Goal-ID"
+	HeaderParent      = "X-DS-Parent"
 )
 
 // AdmitRequest names calls that are about to be made one after another, so
@@ -257,11 +294,16 @@ const (
 // one step binds from another and what a check is proven on, never parsed
 // from Output. Result validates against ToolEntry.OutputSchema. Effects holds
 // one Receipt per effect of the call.
+//
+// Handle is set when the work goes on after the call has returned: the path
+// that status reads until the work has ended, such as /state/jobs/<id> or
+// /work/.exec/<id>.
 type InvokeResult struct {
 	ToolUseID           string          `json:"tool_use_id"`
 	Output              string          `json:"output"`
 	Result              json.RawMessage `json:"result,omitempty"`
 	Effects             []Receipt       `json:"effects,omitempty"`
+	Handle              string          `json:"handle,omitempty"`
 	ArtifactFileID      string          `json:"artifact_file_id,omitempty"`
 	ArtifactContentType string          `json:"artifact_content_type,omitempty"`
 	TokensOut           int             `json:"tokens_out"`
